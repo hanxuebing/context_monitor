@@ -1,0 +1,5 @@
+packages:
+  - 'packages/*'
+approveBuilds: true
+catalog:
+  typescript: ^6.0.3

@@ -1,0 +1,162 @@
+<template>
+  <div v-if="session" class="h-[calc(100vh-3.5rem)] flex flex-col">
+    <!-- Header -->
+    <div class="shrink-0 flex items-center gap-4 px-6 py-3 border-b border-gray-700 bg-card">
+      <router-link to="/" class="text-muted hover:text-text text-sm">&larr; 返回</router-link>
+      <h2 class="font-bold text-lg">{{ projectName }}</h2>
+      <span class="px-2 py-0.5 rounded text-xs font-medium"
+        :class="session.session.status === 'busy' ? 'bg-warning/20 text-warning' : 'bg-success/20 text-success'">
+        {{ session.session.status }}
+      </span>
+      <span class="text-sm text-muted">{{ session.model }}</span>
+      <span class="text-sm text-muted">{{ session.messageCount }} msgs</span>
+      <span class="text-sm text-muted">{{ uptime }}</span>
+
+      <!-- Context bar (compact) -->
+      <div class="ml-auto flex items-center gap-2">
+        <span class="text-xs text-muted">上下文</span>
+        <div class="w-32 h-2 bg-gray-700 rounded-full overflow-hidden">
+          <div class="h-full rounded-full transition-all duration-500"
+            :class="contextColor"
+            :style="{ width: `${Math.min(100, contextPercent)}%` }">
+          </div>
+        </div>
+        <span class="text-xs" :class="contextPercent > 80 ? 'text-danger' : 'text-muted'">
+          {{ contextPercent.toFixed(0) }}%
+        </span>
+        <button @click="showStats = !showStats"
+          class="text-xs text-muted hover:text-text px-2 py-1 rounded hover:bg-surface">
+          {{ showStats ? '收起' : '详情' }}
+        </button>
+      </div>
+    </div>
+
+    <!-- Collapsible stats -->
+    <div v-if="showStats" class="shrink-0 px-6 py-3 border-b border-gray-700 bg-card/50">
+      <div class="grid grid-cols-4 gap-4 text-sm">
+        <div><span class="text-muted">输入：</span>{{ formatTokens(session.cumulativeUsage.inputTokens) }}</div>
+        <div><span class="text-muted">输出：</span>{{ formatTokens(session.cumulativeUsage.outputTokens) }}</div>
+        <div><span class="text-muted">缓存读取：</span>{{ formatTokens(session.cumulativeUsage.cacheReadInputTokens) }}</div>
+        <div><span class="text-muted">缓存写入：</span>{{ formatTokens(session.cumulativeUsage.cacheCreationInputTokens) }}</div>
+      </div>
+    </div>
+
+    <!-- Split panels -->
+    <div class="flex-1 flex overflow-hidden">
+      <!-- Left: Messages -->
+      <div class="overflow-hidden border-r border-gray-700" :style="{ width: leftWidth + 'px' }">
+        <MessagePanel
+          :messages="messages"
+          :loading="messagesLoading"
+          :fetch-message-detail="fetchMessageDetail"
+        />
+      </div>
+
+      <!-- Resize handle -->
+      <div class="w-1 cursor-col-resize bg-gray-700 hover:bg-primary/60 active:bg-primary transition-colors shrink-0"
+        @mousedown="startResize">
+      </div>
+
+      <!-- Right: Tools -->
+      <div class="flex-1 overflow-hidden">
+        <ToolPanel :tools="session.toolCalls" @open-agent="openAgentDrawer" />
+      </div>
+    </div>
+
+    <!-- Agent Drawer -->
+    <AgentDrawer v-if="selectedAgent" :visible="drawerVisible" :tool="selectedAgent" @close="drawerVisible = false" />
+  </div>
+
+  <div v-else class="text-center py-20 text-muted">
+    <p>会话未找到或已结束</p>
+    <router-link to="/" class="text-primary mt-4 inline-block">返回仪表盘</router-link>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, ref, onMounted, onUnmounted } from 'vue';
+import { useRoute } from 'vue-router';
+import { useWebSocket } from '@/composables/useWebSocket';
+import { useSessionMessages } from '@/composables/useSessionMessages';
+import type { ToolCallItem } from '@/composables/useWebSocket';
+import MessagePanel from '@/components/MessagePanel.vue';
+import ToolPanel from '@/components/ToolPanel.vue';
+import AgentDrawer from '@/components/AgentDrawer.vue';
+
+const route = useRoute();
+const { sessions } = useWebSocket();
+
+const session = computed(() =>
+  sessions.value.find(s => s.session.sessionId === route.params.id)
+);
+
+const { messages, loading: messagesLoading, fetchMessageDetail } = useSessionMessages(
+  () => route.params.id as string
+);
+
+// Agent drawer
+const drawerVisible = ref(false);
+const selectedAgent = ref<ToolCallItem | null>(null);
+function openAgentDrawer(tool: ToolCallItem) {
+  selectedAgent.value = tool;
+  drawerVisible.value = true;
+}
+
+// Stats toggle
+const showStats = ref(false);
+
+// Resize
+const leftWidth = ref(Math.floor(window.innerWidth * 0.55));
+function startResize(e: MouseEvent) {
+  const startX = e.clientX;
+  const startWidth = leftWidth.value;
+  function onMove(ev: MouseEvent) {
+    const diff = ev.clientX - startX;
+    leftWidth.value = Math.max(300, Math.min(window.innerWidth - 300, startWidth + diff));
+  }
+  function onUp() {
+    document.removeEventListener('mousemove', onMove);
+    document.removeEventListener('mouseup', onUp);
+  }
+  document.addEventListener('mousemove', onMove);
+  document.addEventListener('mouseup', onUp);
+}
+
+// Computed
+const projectName = computed(() => {
+  if (!session.value) return '';
+  if (session.value.session.name) return session.value.session.name;
+  const parts = session.value.session.cwd.split(/[\\/]/);
+  return parts[parts.length - 1];
+});
+
+const contextPercent = computed(() =>
+  session.value ? (session.value.contextUsage / session.value.contextLimit) * 100 : 0
+);
+
+const contextColor = computed(() => {
+  const p = contextPercent.value;
+  if (p > 80) return 'bg-danger';
+  if (p > 60) return 'bg-warning';
+  return 'bg-success';
+});
+
+// Uptime
+const uptime = ref('');
+let timer: ReturnType<typeof setInterval>;
+function updateUptime() {
+  if (!session.value) return;
+  const ms = Date.now() - session.value.session.startedAt;
+  const mins = Math.floor(ms / 60000);
+  const hrs = Math.floor(mins / 60);
+  uptime.value = hrs > 0 ? `${hrs}h ${mins % 60}m` : `${mins}m`;
+}
+onMounted(() => { updateUptime(); timer = setInterval(updateUptime, 10000); });
+onUnmounted(() => clearInterval(timer));
+
+function formatTokens(n: number): string {
+  if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + 'M';
+  if (n >= 1_000) return (n / 1_000).toFixed(1) + 'K';
+  return String(n);
+}
+</script>
