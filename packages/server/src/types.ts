@@ -29,7 +29,10 @@ export interface ActiveSession {
   status: string;
   updatedAt: number;
   waitingFor?: string;
+  // 用户通过 /rename 显式命名，写入 ~/.claude/sessions/<pid>.json，优先级最高
   name?: string;
+  // 服务端从首条有效用户消息派生的回退名，仅在 name 缺失时生效（VSCode 等场景常无 name）
+  derivedName?: string;
 }
 
 export interface TokenUsage {
@@ -53,6 +56,11 @@ export interface AgentResult {
   result?: string;
 }
 
+export interface SkillInfo {
+  name: string;
+  description: string;
+}
+
 export interface ToolCallEvent {
   sessionId: string;
   toolName: string;
@@ -71,9 +79,7 @@ export interface SessionState {
   contextLimit: number;
   toolCalls: ToolCallEvent[];
   messages: TranscriptMessage[];
-  skills: string[];
-  mcpSkills: Record<string, string[]>;
-  mcpTools: string[];
+  skills: SkillInfo[];
   messageCount: number;
 }
 

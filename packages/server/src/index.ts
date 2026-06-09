@@ -10,7 +10,7 @@ import { TranscriptWatcher } from './watcher/transcript-watcher.js';
 import { HistoryScanner } from './services/history-scanner.js';
 import { getContextLimit } from './services/cost-calculator.js';
 import { SERVER_PORT } from './config.js';
-import type { ActiveSession, SessionState, TokenUsage, ToolCallEvent, TranscriptMessage, WSEvent } from './types.js';
+import type { ActiveSession, SessionState, SkillInfo, TokenUsage, ToolCallEvent, TranscriptMessage, WSEvent } from './types.js';
 
 const app = express();
 app.use(cors());
@@ -27,10 +27,26 @@ const historyScanner = new HistoryScanner();
 
 const MAX_MESSAGES = 500;
 
+// Per-connection subscriptions for session-scoped events (e.g. message:new).
+// Global events (session:added/updated/removed, usage:update, tool:call, skills:update)
+// always broadcast; only message:new is filtered through this map.
+const wsSubscriptions = new WeakMap<WebSocket, Set<string>>();
+
 function broadcast(event: WSEvent) {
   const data = JSON.stringify(event);
   wss.clients.forEach((client) => {
     if (client.readyState === WebSocket.OPEN) {
+      client.send(data);
+    }
+  });
+}
+
+function broadcastToSubscribers(sessionId: string, event: WSEvent) {
+  const data = JSON.stringify(event);
+  wss.clients.forEach((client) => {
+    if (client.readyState !== WebSocket.OPEN) return;
+    const subs = wsSubscriptions.get(client);
+    if (subs && subs.has(sessionId)) {
       client.send(data);
     }
   });
@@ -48,8 +64,6 @@ function getOrCreateState(session: ActiveSession): SessionState {
       toolCalls: [],
       messages: [],
       skills: [],
-      mcpSkills: {},
-      mcpTools: [],
       messageCount: 0,
     };
     sessionStates.set(session.sessionId, state);
@@ -115,10 +129,6 @@ transcriptWatcher.on('tool:call', (toolCall: ToolCallEvent) => {
   state.toolCalls.push(toolCall);
   if (state.toolCalls.length > 200) state.toolCalls.shift();
 
-  if (toolCall.toolName.startsWith('mcp__') && !state.mcpTools.includes(toolCall.toolName)) {
-    state.mcpTools.push(toolCall.toolName);
-  }
-
   broadcast({ type: 'tool:call', sessionId: toolCall.sessionId, data: toolCall });
 });
 
@@ -134,12 +144,11 @@ transcriptWatcher.on('agent:result', (event: { sessionId: string; toolUseId: str
   broadcast({ type: 'tool:call', sessionId: event.sessionId, data: { ...toolCall, agentResult: event.agentResult } });
 });
 
-transcriptWatcher.on('skills:update', (event: { sessionId: string; skills: string[]; mcpSkills: Record<string, string[]> }) => {
+transcriptWatcher.on('skills:update', (event: { sessionId: string; skills: SkillInfo[] }) => {
   const state = sessionStates.get(event.sessionId);
   if (!state) return;
   state.skills = event.skills;
-  state.mcpSkills = event.mcpSkills;
-  broadcast({ type: 'skills:update', sessionId: event.sessionId, data: { skills: event.skills, mcpSkills: event.mcpSkills } });
+  broadcast({ type: 'skills:update', sessionId: event.sessionId, data: { skills: event.skills } });
 });
 
 transcriptWatcher.on('message:new', (event: { sessionId: string; message: TranscriptMessage }) => {
@@ -150,9 +159,34 @@ transcriptWatcher.on('message:new', (event: { sessionId: string; message: Transc
   messages.push(msg);
   if (messages.length > MAX_MESSAGES) messages.shift();
 
+  const state = sessionStates.get(sessionId);
+  if (
+    state &&
+    !state.session.name &&
+    !state.session.derivedName &&
+    msg.role === 'user'
+  ) {
+    const derived = deriveNameFromUserMessage(msg.summary);
+    if (derived) {
+      state.session.derivedName = derived;
+      broadcast({ type: 'session:updated', sessionId, data: state });
+    }
+  }
+
   const { blocks, ...summary } = msg;
-  broadcast({ type: 'message:new', sessionId, data: summary });
+  broadcastToSubscribers(sessionId, { type: 'message:new', sessionId, data: summary });
 });
+
+function deriveNameFromUserMessage(summary: string): string | null {
+  if (!summary) return null;
+  const trimmed = summary.trim();
+  if (!trimmed || trimmed === '(empty)') return null;
+  if (trimmed.startsWith('[tool_result]')) return null;
+  if (trimmed.startsWith('<command-') || trimmed.startsWith('<system-') || trimmed.startsWith('<local-command-')) return null;
+  const flat = trimmed.replace(/\s+/g, ' ').trim();
+  if (!flat) return null;
+  return flat.length > 100 ? flat.slice(0, 100) + '…' : flat;
+}
 
 transcriptWatcher.on('status:change', (event: { sessionId: string; status: string }) => {
   const state = sessionStates.get(event.sessionId);
@@ -163,8 +197,30 @@ transcriptWatcher.on('status:change', (event: { sessionId: string; status: strin
 });
 
 wss.on('connection', (ws) => {
+  wsSubscriptions.set(ws, new Set());
   const states = Array.from(sessionStates.values());
   ws.send(JSON.stringify({ type: 'init:state', data: states }));
+
+  ws.on('message', (raw) => {
+    let msg: { type?: string; sessionId?: string };
+    try {
+      msg = JSON.parse(raw.toString());
+    } catch {
+      return;
+    }
+    if (!msg || typeof msg.sessionId !== 'string') return;
+    const subs = wsSubscriptions.get(ws);
+    if (!subs) return;
+    if (msg.type === 'subscribe') {
+      subs.add(msg.sessionId);
+    } else if (msg.type === 'unsubscribe') {
+      subs.delete(msg.sessionId);
+    }
+  });
+
+  ws.on('close', () => {
+    wsSubscriptions.delete(ws);
+  });
 });
 
 // REST API

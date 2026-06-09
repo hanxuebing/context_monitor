@@ -8,6 +8,37 @@
       </div>
     </div>
 
+    <!-- Common Environment Bar -->
+    <div v-if="sessions.length && commonSkills.length" class="mb-6 p-4 bg-card rounded-xl border border-gray-700">
+      <div class="flex items-center justify-between mb-2">
+        <h3 class="text-sm font-semibold flex items-center gap-2">
+          <span>公共环境</span>
+          <span class="text-muted font-normal text-xs">{{ commonSkills.length }} skills · 所有活跃会话共享</span>
+        </h3>
+        <button @click="commonExpanded = !commonExpanded" class="text-xs text-muted hover:text-white">
+          {{ commonExpanded ? '收起' : '展开' }}
+        </button>
+      </div>
+      <div v-if="commonExpanded">
+        <div class="flex items-center gap-3 mb-2 text-[10px] text-muted">
+          <span class="flex items-center gap-1">
+            <span class="w-2 h-2 rounded-sm bg-success/60"></span>内置/用户
+          </span>
+          <span class="flex items-center gap-1">
+            <span class="w-2 h-2 rounded-sm bg-blue-400/60"></span>插件
+          </span>
+        </div>
+        <div class="flex flex-wrap gap-1">
+          <span v-for="skill in commonSkills" :key="skill.name"
+            @click.stop="showSkillTooltip(skill, $event)"
+            class="px-1.5 py-0.5 rounded text-[10px] cursor-pointer hover:opacity-80"
+            :class="skill.name.includes(':') ? 'bg-blue-500/10 text-blue-400' : 'bg-success/10 text-success'">
+            {{ skill.name }}
+          </span>
+        </div>
+      </div>
+    </div>
+
     <div v-if="sessions.length === 0" class="text-center py-20 text-muted">
       <p class="text-lg">暂无活跃的 Claude Code 会话</p>
       <p class="text-sm mt-2">启动 Claude Code 会话以查看实时监控</p>
@@ -20,7 +51,7 @@
         @click="$router.push(`/session/${s.session.sessionId}`)">
 
         <div class="flex items-start justify-between mb-3">
-          <h3 class="font-semibold text-base leading-tight pr-2">{{ s.session.name || projectName(s.session.cwd) }}</h3>
+          <h3 class="font-semibold text-base leading-tight pr-2 flex-1 min-w-0 truncate" :title="s.session.name || s.session.derivedName || projectName(s.session.cwd)">{{ s.session.name || s.session.derivedName || projectName(s.session.cwd) }}</h3>
           <span class="px-2 py-0.5 rounded text-xs font-medium shrink-0"
             :class="s.session.status === 'busy' ? 'bg-warning/20 text-warning' : 'bg-success/20 text-success'">
             {{ s.session.status }}
@@ -90,35 +121,69 @@
           </div>
         </div>
 
-        <!-- Skills -->
-        <div v-if="s.skills.length" class="mt-2">
+        <!-- Session-specific Skills (diff vs common) -->
+        <div v-if="cardSkills(s).length" class="mt-2">
           <div class="flex flex-wrap gap-1">
-            <span v-for="skill in s.skills" :key="skill"
-              class="px-1.5 py-0.5 bg-success/10 text-success rounded text-[10px]">
-              {{ skill }}
-            </span>
-          </div>
-        </div>
-
-        <!-- MCP Skills -->
-        <div v-if="Object.keys(s.mcpSkills || {}).length" class="mt-2">
-          <div class="flex flex-wrap gap-1">
-            <span v-for="(skills, ns) in s.mcpSkills" :key="ns"
-              class="px-1.5 py-0.5 bg-blue-500/10 text-blue-400 rounded text-[10px]">
-              {{ ns }} ({{ skills.length }})
+            <span v-for="skill in cardSkills(s)" :key="skill.name"
+              @click.stop="showSkillTooltip(skill, $event)"
+              class="px-1.5 py-0.5 rounded text-[10px] cursor-pointer hover:opacity-80"
+              :class="skill.name.includes(':') ? 'bg-blue-500/10 text-blue-400' : 'bg-success/10 text-success'">
+              {{ skill.name }}
             </span>
           </div>
         </div>
       </div>
     </TransitionGroup>
+
+    <!-- Skill Tooltip -->
+    <Teleport to="body">
+      <div v-if="tooltipSkill"
+        :style="{ left: tooltipPos.x + 'px', top: tooltipPos.y + 'px' }"
+        @click.stop
+        class="fixed z-50 max-w-md bg-gray-800 text-white p-3 rounded-lg shadow-xl text-sm border border-gray-600">
+        <div class="font-mono font-bold mb-2 text-primary text-xs">{{ tooltipSkill.name }}</div>
+        <div class="text-xs text-gray-300 whitespace-pre-wrap leading-relaxed">{{ tooltipSkill.description || '(无描述)' }}</div>
+      </div>
+    </Teleport>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
-import { useWebSocket, type SessionState } from '@/composables/useWebSocket';
+import { computed, ref, watch, onMounted, onUnmounted } from 'vue';
+import { useWebSocket, type SessionState, type SkillInfo } from '@/composables/useWebSocket';
 
 const { sessions, connected } = useWebSocket();
+
+const commonExpanded = ref(true);
+
+const commonSkills = computed<SkillInfo[]>(() => {
+  if (sessions.value.length < 2) return [];
+  const sets = sessions.value.map(s => new Set((s.skills || []).map(sk => sk.name)));
+  return (sessions.value[0].skills || []).filter(sk => sets.every(set => set.has(sk.name)));
+});
+
+function cardSkills(s: SessionState): SkillInfo[] {
+  const commonNames = new Set(commonSkills.value.map(sk => sk.name));
+  return (s.skills || []).filter(sk => !commonNames.has(sk.name));
+}
+
+const tooltipSkill = ref<SkillInfo | null>(null);
+const tooltipPos = ref({ x: 0, y: 0 });
+
+function showSkillTooltip(skill: SkillInfo, e: MouseEvent) {
+  e.stopPropagation();
+  tooltipSkill.value = skill;
+  const x = Math.min(e.clientX + 10, window.innerWidth - 420);
+  const y = Math.min(e.clientY + 10, window.innerHeight - 240);
+  tooltipPos.value = { x: Math.max(10, x), y: Math.max(10, y) };
+}
+
+function hideTooltip() {
+  tooltipSkill.value = null;
+}
+
+onMounted(() => document.addEventListener('click', hideTooltip));
+onUnmounted(() => document.removeEventListener('click', hideTooltip));
 
 const statusChangeOrder = ref<Map<string, number>>(new Map());
 let orderCounter = 0;

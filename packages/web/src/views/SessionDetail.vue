@@ -21,6 +21,9 @@
             :style="{ width: `${Math.min(100, contextPercent)}%` }">
           </div>
         </div>
+        <span class="text-xs text-muted">
+          {{ formatTokens(session.contextUsage) }} / {{ formatTokens(session.contextLimit) }}
+        </span>
         <span class="text-xs" :class="contextPercent > 80 ? 'text-danger' : 'text-muted'">
           {{ contextPercent.toFixed(0) }}%
         </span>
@@ -68,14 +71,19 @@
   </div>
 
   <div v-else class="text-center py-20 text-muted">
-    <p>会话未找到或已结束</p>
-    <router-link to="/" class="text-primary mt-4 inline-block">返回仪表盘</router-link>
+    <template v-if="redirecting">
+      <p>当前会话已结束，正在查找新会话…</p>
+    </template>
+    <template v-else>
+      <p>会话未找到或已结束</p>
+      <router-link to="/" class="text-primary mt-4 inline-block">返回仪表盘</router-link>
+    </template>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, onMounted, onUnmounted } from 'vue';
-import { useRoute } from 'vue-router';
+import { computed, ref, watch, onMounted, onUnmounted } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 import { useWebSocket } from '@/composables/useWebSocket';
 import { useSessionMessages } from '@/composables/useSessionMessages';
 import type { ToolCallItem } from '@/composables/useWebSocket';
@@ -84,7 +92,11 @@ import ToolPanel from '@/components/ToolPanel.vue';
 import AgentDrawer from '@/components/AgentDrawer.vue';
 
 const route = useRoute();
+const router = useRouter();
 const { sessions } = useWebSocket();
+
+const redirecting = ref(false);
+let redirectTimer: ReturnType<typeof setTimeout> | null = null;
 
 const session = computed(() =>
   sessions.value.find(s => s.session.sessionId === route.params.id)
@@ -126,6 +138,7 @@ function startResize(e: MouseEvent) {
 const projectName = computed(() => {
   if (!session.value) return '';
   if (session.value.session.name) return session.value.session.name;
+  if (session.value.session.derivedName) return session.value.session.derivedName;
   const parts = session.value.session.cwd.split(/[\\/]/);
   return parts[parts.length - 1];
 });
@@ -152,7 +165,47 @@ function updateUptime() {
   uptime.value = hrs > 0 ? `${hrs}h ${mins % 60}m` : `${mins}m`;
 }
 onMounted(() => { updateUptime(); timer = setInterval(updateUptime, 10000); });
-onUnmounted(() => clearInterval(timer));
+onUnmounted(() => {
+  clearInterval(timer);
+  if (redirectTimer) clearTimeout(redirectTimer);
+});
+
+// /clear 检测：当前 session 消失时，按 PID 查找重生 session，否则回 dashboard
+watch(session, (newVal, oldVal) => {
+  if (newVal) {
+    if (redirectTimer) {
+      clearTimeout(redirectTimer);
+      redirectTimer = null;
+    }
+    redirecting.value = false;
+    return;
+  }
+  if (!oldVal) return;
+  const pid = oldVal.session.pid;
+  const oldId = oldVal.session.sessionId;
+
+  const findReplacement = () =>
+    sessions.value.find(s => s.session.pid === pid && s.session.sessionId !== oldId);
+
+  // 立即尝试（session:added 可能已经先于本次微任务到达）
+  const immediate = findReplacement();
+  if (immediate) {
+    router.replace(`/session/${immediate.session.sessionId}`);
+    return;
+  }
+
+  redirecting.value = true;
+  if (redirectTimer) clearTimeout(redirectTimer);
+  redirectTimer = setTimeout(() => {
+    redirectTimer = null;
+    const replacement = findReplacement();
+    if (replacement) {
+      router.replace(`/session/${replacement.session.sessionId}`);
+    } else {
+      router.replace('/');
+    }
+  }, 1200);
+});
 
 function formatTokens(n: number): string {
   if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + 'M';

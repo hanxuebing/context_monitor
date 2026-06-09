@@ -14,6 +14,11 @@ export interface AgentResult {
   result?: string;
 }
 
+export interface SkillInfo {
+  name: string;
+  description: string;
+}
+
 export interface ToolCallItem {
   sessionId: string;
   toolName: string;
@@ -37,6 +42,7 @@ export interface SessionState {
     updatedAt: number;
     waitingFor?: string;
     name?: string;
+    derivedName?: string;
   };
   model: string;
   cumulativeUsage: {
@@ -48,9 +54,7 @@ export interface SessionState {
   contextUsage: number;
   contextLimit: number;
   toolCalls: ToolCallItem[];
-  skills: string[];
-  mcpSkills: Record<string, string[]>;
-  mcpTools: string[];
+  skills: SkillInfo[];
   messageCount: number;
 }
 
@@ -60,12 +64,45 @@ let ws: WebSocket | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let refCount = 0;
 
+// Subscriptions are kept module-scoped (not per-component) so reconnects can
+// replay them. A ref-count per sessionId lets multiple consumers safely share.
+const subscriptionCounts = new Map<string, number>();
+
 type MessageNewPayload = { sessionId: string; data: unknown };
 const messageNewListeners = new Set<(payload: MessageNewPayload) => void>();
 
 export function onMessageNew(listener: (payload: MessageNewPayload) => void): () => void {
   messageNewListeners.add(listener);
   return () => { messageNewListeners.delete(listener); };
+}
+
+function sendSubscribe(sessionId: string) {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: 'subscribe', sessionId }));
+  }
+}
+
+function sendUnsubscribe(sessionId: string) {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: 'unsubscribe', sessionId }));
+  }
+}
+
+export function subscribeSession(sessionId: string) {
+  const prev = subscriptionCounts.get(sessionId) ?? 0;
+  subscriptionCounts.set(sessionId, prev + 1);
+  if (prev === 0) sendSubscribe(sessionId);
+}
+
+export function unsubscribeSession(sessionId: string) {
+  const prev = subscriptionCounts.get(sessionId) ?? 0;
+  if (prev <= 0) return;
+  if (prev === 1) {
+    subscriptionCounts.delete(sessionId);
+    sendUnsubscribe(sessionId);
+  } else {
+    subscriptionCounts.set(sessionId, prev - 1);
+  }
 }
 
 function connect() {
@@ -79,6 +116,10 @@ function connect() {
 
   ws.onopen = () => {
     connected.value = true;
+    // Replay subscriptions after (re)connect so server knows what to push.
+    for (const sessionId of subscriptionCounts.keys()) {
+      sendSubscribe(sessionId);
+    }
   };
 
   ws.onclose = () => {
@@ -129,9 +170,6 @@ function handleEvent(msg: any) {
             s.toolCalls.push(msg.data);
             if (s.toolCalls.length > 100) s.toolCalls.shift();
           }
-          if (msg.data.toolName.startsWith('mcp__') && !s.mcpTools.includes(msg.data.toolName)) {
-            s.mcpTools.push(msg.data.toolName);
-          }
         }
         break;
       }
@@ -142,7 +180,6 @@ function handleEvent(msg: any) {
       const s = sessions.value.find(s => s.session.sessionId === msg.sessionId);
       if (s) {
         s.skills = msg.data.skills;
-        s.mcpSkills = msg.data.mcpSkills;
       }
       break;
     }

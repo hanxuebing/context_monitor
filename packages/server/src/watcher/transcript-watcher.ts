@@ -419,27 +419,28 @@ export class TranscriptWatcher extends EventEmitter {
         .filter((l: string) => l.startsWith('- '))
         .map((l: string) => l.replace(/^- /, ''));
 
-      const skills: string[] = [];
-      const mcpSkills: Record<string, string[]> = {};
+      const skills: { name: string; description: string }[] = [];
+      const seen = new Set<string>();
 
       for (const line of lines) {
-        const match = line.match(/^([^\s:]+):([^\s:]+):\s/);
-        if (match) {
-          const namespace = match[1];
-          const skillName = match[2];
-          if (!mcpSkills[namespace]) mcpSkills[namespace] = [];
-          if (!mcpSkills[namespace].includes(skillName)) {
-            mcpSkills[namespace].push(skillName);
-          }
+        const mcpMatch = line.match(/^([^\s:]+):([^\s:]+):\s*(.*)$/);
+        let name: string;
+        let description: string;
+        if (mcpMatch) {
+          name = `${mcpMatch[1]}:${mcpMatch[2]}`;
+          description = mcpMatch[3];
         } else {
-          const name = line.split(':')[0].trim();
-          if (name && !skills.includes(name)) {
-            skills.push(name);
-          }
+          const idx = line.indexOf(':');
+          name = idx >= 0 ? line.slice(0, idx).trim() : line.trim();
+          description = idx >= 0 ? line.slice(idx + 1).trim() : '';
+        }
+        if (name && !seen.has(name)) {
+          seen.add(name);
+          skills.push({ name, description });
         }
       }
 
-      this.emit('skills:update', { sessionId, skills, mcpSkills });
+      this.emit('skills:update', { sessionId, skills });
     }
   }
 }

@@ -1,5 +1,5 @@
-import { ref, onMounted, onUnmounted } from 'vue';
-import { onMessageNew } from './useWebSocket';
+import { ref, onMounted, onUnmounted, watch } from 'vue';
+import { onMessageNew, subscribeSession, unsubscribeSession } from './useWebSocket';
 
 export interface MessageBlock {
   type: 'text' | 'thinking' | 'tool_use' | 'tool_result';
@@ -62,7 +62,17 @@ export function useSessionMessages(sessionId: () => string | undefined) {
     return null;
   }
 
+  let subscribedId: string | undefined;
+
+  function applySubscription(newId: string | undefined) {
+    if (newId === subscribedId) return;
+    if (subscribedId) unsubscribeSession(subscribedId);
+    if (newId) subscribeSession(newId);
+    subscribedId = newId;
+  }
+
   onMounted(() => {
+    applySubscription(sessionId());
     fetchMessages();
     unsubscribe = onMessageNew((msg) => {
       if (msg.sessionId === sessionId()) {
@@ -71,8 +81,17 @@ export function useSessionMessages(sessionId: () => string | undefined) {
     });
   });
 
+  // Route changes (e.g. /clear swap) can swing sessionId() to a new value
+  // mid-mount. Re-subscribe and refetch when that happens.
+  watch(sessionId, (newId) => {
+    applySubscription(newId);
+    if (newId) fetchMessages();
+    else messages.value = [];
+  });
+
   onUnmounted(() => {
     unsubscribe?.();
+    applySubscription(undefined);
   });
 
   return { messages, loading, total, fetchMessages, fetchMessageDetail };
