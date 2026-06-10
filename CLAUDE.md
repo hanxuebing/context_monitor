@@ -44,7 +44,7 @@ The server has three independent watchers/scanners that fan events into a single
 - `projects/<encoded-cwd>/<sessionId>.jsonl` — append-only transcript per session (also retained after the session ends → used as the history corpus). Tailed by `TranscriptWatcher`, batch-scanned by `HistoryScanner`.
 - `settings.json` — read once at startup to detect extended-context (`[1m]`) model defaults via `ANTHROPIC_DEFAULT_*_MODEL` env keys.
 
-The cwd-encoding convention is enforced in `config.ts`: `C:\foo\bar` → `C--foo-bar`, `/foo/bar` → `-foo-bar`. `TranscriptWatcher.startWatching` also tries a lowercase fallback because Claude Code writes the encoded path with the original case but the directory may differ on case-insensitive filesystems.
+The cwd-encoding convention is enforced in `config.ts`: `C:\foo\bar` → `C--foo-bar`, `/foo/bar` → `-foo-bar`. Underscores in path components are also converted to hyphens (e.g. `D:\projects\to_md` → `D--projects-to-md`), matching Claude Code CLI's on-disk naming. `TranscriptWatcher.startWatching` also tries a lowercase fallback because Claude Code writes the encoded path with the original case but the directory may differ on case-insensitive filesystems.
 
 ### Watcher → state ownership
 

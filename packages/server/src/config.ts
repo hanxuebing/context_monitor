@@ -67,7 +67,11 @@ function loadExtendedContextSettings(): void {
 }
 
 export function encodePath(fsPath: string): string {
-  return fsPath.replace(/:\\/g, '--').replace(/\\/g, '-').replace(/\//g, '-');
+  return fsPath
+    .replace(/:\\/g, '--')
+    .replace(/\\/g, '-')
+    .replace(/\//g, '-')
+    .replace(/_/g, '-');
 }
 
 export function decodePath(encoded: string): string {
