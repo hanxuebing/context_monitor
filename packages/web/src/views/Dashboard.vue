@@ -108,30 +108,6 @@
           </span>
         </div>
 
-        <div class="border-t border-gray-700 mb-2"></div>
-
-        <!-- Recent Tools -->
-        <div v-if="s.toolCalls.length" class="pt-2">
-          <div class="flex flex-wrap gap-1">
-            <span v-for="tool in recentTools(s)" :key="tool"
-              class="px-1.5 py-0.5 rounded text-[10px]"
-              :class="tool.startsWith('Agent:') ? 'bg-purple-500/15 text-purple-300' : 'bg-primary/10 text-primary'">
-              {{ tool }}
-            </span>
-          </div>
-        </div>
-
-        <!-- Session-specific Skills (diff vs common) -->
-        <div v-if="cardSkills(s).length" class="mt-2">
-          <div class="flex flex-wrap gap-1">
-            <span v-for="skill in cardSkills(s)" :key="skill.name"
-              @click.stop="showSkillTooltip(skill, $event)"
-              class="px-1.5 py-0.5 rounded text-[10px] cursor-pointer hover:opacity-80"
-              :class="skill.name.includes(':') ? 'bg-blue-500/10 text-blue-400' : 'bg-success/10 text-success'">
-              {{ skill.name }}
-            </span>
-          </div>
-        </div>
       </div>
     </TransitionGroup>
 
@@ -150,9 +126,9 @@
 
 <script setup lang="ts">
 import { computed, ref, watch, onMounted, onUnmounted } from 'vue';
-import { useWebSocket, type SessionState, type SkillInfo } from '@/composables/useWebSocket';
+import { useDashboardWebSocket, type SkillInfo } from '@/composables/useWebSocket';
 
-const { sessions, connected } = useWebSocket();
+const { sessions, connected } = useDashboardWebSocket();
 
 const commonExpanded = ref(true);
 
@@ -161,11 +137,6 @@ const commonSkills = computed<SkillInfo[]>(() => {
   const sets = sessions.value.map(s => new Set((s.skills || []).map(sk => sk.name)));
   return (sessions.value[0].skills || []).filter(sk => sets.every(set => set.has(sk.name)));
 });
-
-function cardSkills(s: SessionState): SkillInfo[] {
-  const commonNames = new Set(commonSkills.value.map(sk => sk.name));
-  return (s.skills || []).filter(sk => !commonNames.has(sk.name));
-}
 
 const tooltipSkill = ref<SkillInfo | null>(null);
 const tooltipPos = ref({ x: 0, y: 0 });
@@ -257,20 +228,6 @@ function platformStyle(entrypoint: string): string {
   return 'bg-gray-500/15 text-gray-300';
 }
 
-function recentTools(s: SessionState): string[] {
-  const last = s.toolCalls.slice(-10);
-  const counts = new Map<string, number>();
-  for (const t of last) {
-    const label = t.toolName === 'Agent'
-      ? `Agent: ${t.agentMeta?.subagentType || t.agentMeta?.description || 'subagent'}`
-      : t.toolName;
-    counts.set(label, (counts.get(label) || 0) + 1);
-  }
-  return Array.from(counts.entries())
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 6)
-    .map(([name]) => name);
-}
 </script>
 
 <style scoped>

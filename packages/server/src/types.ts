@@ -16,6 +16,7 @@ export interface TranscriptMessage {
   attachmentType?: string;
   model?: string;
   blocks?: MessageBlock[];
+  rawEvent?: unknown;
 }
 
 export interface ActiveSession {

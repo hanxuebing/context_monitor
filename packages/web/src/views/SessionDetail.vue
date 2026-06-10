@@ -44,26 +44,14 @@
       </div>
     </div>
 
-    <!-- Split panels -->
-    <div class="flex-1 flex overflow-hidden">
-      <!-- Left: Messages -->
-      <div class="overflow-hidden border-r border-gray-700" :style="{ width: leftWidth + 'px' }">
-        <MessagePanel
-          :messages="messages"
-          :loading="messagesLoading"
-          :fetch-message-detail="fetchMessageDetail"
-        />
-      </div>
-
-      <!-- Resize handle -->
-      <div class="w-1 cursor-col-resize bg-gray-700 hover:bg-primary/60 active:bg-primary transition-colors shrink-0"
-        @mousedown="startResize">
-      </div>
-
-      <!-- Right: Tools -->
-      <div class="flex-1 overflow-hidden">
-        <ToolPanel :tools="session.toolCalls" @open-agent="openAgentDrawer" />
-      </div>
+    <!-- Messages (full width) -->
+    <div class="flex-1 overflow-hidden">
+      <MessagePanel
+        :messages="messages"
+        :loading="messagesLoading"
+        :fetch-message-detail="fetchMessageDetail"
+        @open-agent="onOpenAgentFromMessage"
+      />
     </div>
 
     <!-- Agent Drawer -->
@@ -84,26 +72,28 @@
 <script setup lang="ts">
 import { computed, ref, watch, onMounted, onUnmounted } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { useWebSocket } from '@/composables/useWebSocket';
+import { useSessionWebSocket } from '@/composables/useWebSocket';
 import { useSessionMessages } from '@/composables/useSessionMessages';
 import type { ToolCallItem } from '@/composables/useWebSocket';
+import type { MessageBlock } from '@/composables/useSessionMessages';
 import MessagePanel from '@/components/MessagePanel.vue';
-import ToolPanel from '@/components/ToolPanel.vue';
 import AgentDrawer from '@/components/AgentDrawer.vue';
 
 const route = useRoute();
 const router = useRouter();
-const { sessions } = useWebSocket();
+
+const API_BASE = import.meta.env.DEV ? `http://${location.hostname}:3456` : '';
 
 const redirecting = ref(false);
 let redirectTimer: ReturnType<typeof setTimeout> | null = null;
 
-const session = computed(() =>
-  sessions.value.find(s => s.session.sessionId === route.params.id)
+const { session, onMessageNew } = useSessionWebSocket(
+  () => route.params.id as string
 );
 
 const { messages, loading: messagesLoading, fetchMessageDetail } = useSessionMessages(
-  () => route.params.id as string
+  () => route.params.id as string,
+  onMessageNew,
 );
 
 // Agent drawer
@@ -114,25 +104,35 @@ function openAgentDrawer(tool: ToolCallItem) {
   drawerVisible.value = true;
 }
 
+function onOpenAgentFromMessage(block: MessageBlock) {
+  if (!block.toolUseId) return;
+  const existing = session.value?.toolCalls.find((tc: ToolCallItem) => tc.toolUseId === block.toolUseId);
+  if (existing) {
+    openAgentDrawer(existing);
+    return;
+  }
+  let parsedInput: Record<string, unknown> = {};
+  try {
+    parsedInput = block.content ? JSON.parse(block.content) : {};
+  } catch {}
+  const fallback: ToolCallItem = {
+    sessionId: session.value?.session.sessionId ?? '',
+    toolName: block.toolName ?? 'Agent',
+    toolInput: parsedInput,
+    toolUseId: block.toolUseId,
+    timestamp: '',
+    agentMeta: {
+      name: parsedInput.name as string | undefined,
+      description: parsedInput.description as string | undefined,
+      subagentType: parsedInput.subagent_type as string | undefined,
+      prompt: parsedInput.prompt as string | undefined,
+    },
+  };
+  openAgentDrawer(fallback);
+}
+
 // Stats toggle
 const showStats = ref(false);
-
-// Resize
-const leftWidth = ref(Math.floor(window.innerWidth * 0.55));
-function startResize(e: MouseEvent) {
-  const startX = e.clientX;
-  const startWidth = leftWidth.value;
-  function onMove(ev: MouseEvent) {
-    const diff = ev.clientX - startX;
-    leftWidth.value = Math.max(300, Math.min(window.innerWidth - 300, startWidth + diff));
-  }
-  function onUp() {
-    document.removeEventListener('mousemove', onMove);
-    document.removeEventListener('mouseup', onUp);
-  }
-  document.addEventListener('mousemove', onMove);
-  document.addEventListener('mouseup', onUp);
-}
 
 // Computed
 const projectName = computed(() => {
@@ -170,8 +170,20 @@ onUnmounted(() => {
   if (redirectTimer) clearTimeout(redirectTimer);
 });
 
-// /clear 检测：当前 session 消失时，按 PID 查找重生 session，否则回 dashboard
-watch(session, (newVal, oldVal) => {
+// /clear 检测：当前 session 消失时，按 PID 调 REST 找重生 session，否则回 dashboard
+// session-scoped 连接看不到其他 session 的 added 事件，必须走 REST。
+async function findReplacement(pid: number, excludeId: string) {
+  try {
+    const res = await fetch(`${API_BASE}/api/sessions/find-by-pid/${pid}?excludeId=${excludeId}`);
+    if (!res.ok) return null;
+    const data = await res.json();
+    return data.session as { session: { sessionId: string } } | null;
+  } catch {
+    return null;
+  }
+}
+
+watch(session, async (newVal, oldVal) => {
   if (newVal) {
     if (redirectTimer) {
       clearTimeout(redirectTimer);
@@ -184,11 +196,7 @@ watch(session, (newVal, oldVal) => {
   const pid = oldVal.session.pid;
   const oldId = oldVal.session.sessionId;
 
-  const findReplacement = () =>
-    sessions.value.find(s => s.session.pid === pid && s.session.sessionId !== oldId);
-
-  // 立即尝试（session:added 可能已经先于本次微任务到达）
-  const immediate = findReplacement();
+  const immediate = await findReplacement(pid, oldId);
   if (immediate) {
     router.replace(`/session/${immediate.session.sessionId}`);
     return;
@@ -196,9 +204,9 @@ watch(session, (newVal, oldVal) => {
 
   redirecting.value = true;
   if (redirectTimer) clearTimeout(redirectTimer);
-  redirectTimer = setTimeout(() => {
+  redirectTimer = setTimeout(async () => {
     redirectTimer = null;
-    const replacement = findReplacement();
+    const replacement = await findReplacement(pid, oldId);
     if (replacement) {
       router.replace(`/session/${replacement.session.sessionId}`);
     } else {

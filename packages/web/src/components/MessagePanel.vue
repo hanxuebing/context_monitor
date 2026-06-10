@@ -25,6 +25,7 @@
             <MessageItem
               :message="msg"
               :fetch-detail="fetchMessageDetail"
+              @open-agent="$emit('openAgent', $event)"
             />
           </div>
           <div
@@ -42,12 +43,16 @@
 <script setup lang="ts">
 import { ref, computed, watch, nextTick, onMounted } from 'vue';
 import MessageItem from './MessageItem.vue';
-import type { TranscriptMessage } from '@/composables/useSessionMessages';
+import type { TranscriptMessage, MessageBlock } from '@/composables/useSessionMessages';
 
 const props = defineProps<{
   messages: TranscriptMessage[];
   loading: boolean;
   fetchMessageDetail: (id: string) => Promise<TranscriptMessage | null>;
+}>();
+
+defineEmits<{
+  openAgent: [block: MessageBlock];
 }>();
 
 const roles = [

@@ -28,14 +28,24 @@ const historyScanner = new HistoryScanner();
 const MAX_MESSAGES = 500;
 
 // Per-connection subscriptions for session-scoped events (e.g. message:new).
-// Global events (session:added/updated/removed, usage:update, tool:call, skills:update)
-// always broadcast; only message:new is filtered through this map.
 const wsSubscriptions = new WeakMap<WebSocket, Set<string>>();
+
+// Per-connection scope. Dashboard scope receives every session event; session
+// scope only receives events whose sessionId matches the declared one.
+// Connections without a scope are treated as dashboard for backward compatibility.
+type WSScope = { mode: 'dashboard' } | { mode: 'session'; sessionId: string };
+const wsScope = new WeakMap<WebSocket, WSScope>();
 
 function broadcast(event: WSEvent) {
   const data = JSON.stringify(event);
   wss.clients.forEach((client) => {
-    if (client.readyState === WebSocket.OPEN) {
+    if (client.readyState !== WebSocket.OPEN) return;
+    const scope = wsScope.get(client);
+    if (!scope || scope.mode === 'dashboard') {
+      client.send(data);
+      return;
+    }
+    if (event.sessionId && event.sessionId === scope.sessionId) {
       client.send(data);
     }
   });
@@ -45,6 +55,11 @@ function broadcastToSubscribers(sessionId: string, event: WSEvent) {
   const data = JSON.stringify(event);
   wss.clients.forEach((client) => {
     if (client.readyState !== WebSocket.OPEN) return;
+    const scope = wsScope.get(client);
+    if (scope && scope.mode === 'session') {
+      if (scope.sessionId === sessionId) client.send(data);
+      return;
+    }
     const subs = wsSubscriptions.get(client);
     if (subs && subs.has(sessionId)) {
       client.send(data);
@@ -196,19 +211,65 @@ transcriptWatcher.on('status:change', (event: { sessionId: string; status: strin
   broadcast({ type: 'session:updated', sessionId: event.sessionId, data: state });
 });
 
-wss.on('connection', (ws) => {
+// Heartbeat: track per-connection liveness; sweep every 30s to evict dead peers.
+// Without this, half-open TCP connections (proxy/NAT drops, sleeping laptops)
+// linger silently and consume broadcast slots until OS-level keepalive notices.
+const HEARTBEAT_INTERVAL_MS = 30_000;
+interface TrackedWebSocket extends WebSocket {
+  isAlive?: boolean;
+}
+
+// Fallback timeout: legacy clients that never send a 'scope' message get the
+// dashboard snapshot after this delay so the page isn't blank.
+const SCOPE_FALLBACK_MS = 3_000;
+
+function sendInitForScope(ws: WebSocket, scope: WSScope) {
+  if (scope.mode === 'dashboard') {
+    const states = Array.from(sessionStates.values());
+    ws.send(JSON.stringify({ type: 'init:state', data: states }));
+  } else {
+    const state = sessionStates.get(scope.sessionId);
+    ws.send(JSON.stringify({ type: 'init:state', data: state ? [state] : [] }));
+  }
+}
+
+wss.on('connection', (ws: TrackedWebSocket) => {
+  ws.isAlive = true;
+  ws.on('pong', () => { ws.isAlive = true; });
+
   wsSubscriptions.set(ws, new Set());
-  const states = Array.from(sessionStates.values());
-  ws.send(JSON.stringify({ type: 'init:state', data: states }));
+
+  const fallbackTimer = setTimeout(() => {
+    if (!wsScope.has(ws) && ws.readyState === WebSocket.OPEN) {
+      const scope: WSScope = { mode: 'dashboard' };
+      wsScope.set(ws, scope);
+      sendInitForScope(ws, scope);
+    }
+  }, SCOPE_FALLBACK_MS);
 
   ws.on('message', (raw) => {
-    let msg: { type?: string; sessionId?: string };
+    let msg: { type?: string; sessionId?: string; mode?: string };
     try {
       msg = JSON.parse(raw.toString());
     } catch {
       return;
     }
-    if (!msg || typeof msg.sessionId !== 'string') return;
+    if (!msg || typeof msg.type !== 'string') return;
+
+    if (msg.type === 'scope') {
+      clearTimeout(fallbackTimer);
+      let scope: WSScope;
+      if (msg.mode === 'session' && typeof msg.sessionId === 'string') {
+        scope = { mode: 'session', sessionId: msg.sessionId };
+      } else {
+        scope = { mode: 'dashboard' };
+      }
+      wsScope.set(ws, scope);
+      sendInitForScope(ws, scope);
+      return;
+    }
+
+    if (typeof msg.sessionId !== 'string') return;
     const subs = wsSubscriptions.get(ws);
     if (!subs) return;
     if (msg.type === 'subscribe') {
@@ -219,8 +280,26 @@ wss.on('connection', (ws) => {
   });
 
   ws.on('close', () => {
+    clearTimeout(fallbackTimer);
     wsSubscriptions.delete(ws);
+    wsScope.delete(ws);
   });
+});
+
+const heartbeatInterval = setInterval(() => {
+  wss.clients.forEach((client) => {
+    const c = client as TrackedWebSocket;
+    if (c.isAlive === false) {
+      c.terminate();
+      return;
+    }
+    c.isAlive = false;
+    c.ping();
+  });
+}, HEARTBEAT_INTERVAL_MS);
+
+wss.on('close', () => {
+  clearInterval(heartbeatInterval);
 });
 
 // REST API
@@ -232,6 +311,17 @@ app.get('/api/sessions/:id', (req, res) => {
   const state = sessionStates.get(req.params.id);
   if (!state) return res.status(404).json({ error: 'Not found' });
   res.json(state);
+});
+
+// Used by SessionDetail to find a /clear replacement session by PID when a
+// session-scoped WebSocket can no longer observe other sessions' lifecycle events.
+app.get('/api/sessions/find-by-pid/:pid', (req, res) => {
+  const pid = Number(req.params.pid);
+  const excludeId = typeof req.query.excludeId === 'string' ? req.query.excludeId : undefined;
+  const found = Array.from(sessionStates.values()).find(
+    s => s.session.pid === pid && s.session.sessionId !== excludeId,
+  );
+  res.json({ session: found ?? null });
 });
 
 app.get('/api/sessions/:id/messages', (req, res) => {

@@ -16,32 +16,42 @@
       </div>
       <div v-else class="divide-y divide-gray-700/50">
         <div v-for="tool in filteredTools" :key="tool.toolUseId"
-          class="flex items-center justify-between py-2 px-4 hover:bg-surface/50 transition-colors"
-          :class="tool.toolName === 'Agent' ? 'cursor-pointer border-l-2 border-purple-500/50' : ''"
+          class="py-2 px-4 transition-colors"
+          :class="tool.toolName === 'Agent'
+            ? 'cursor-pointer border-l-2 border-purple-500/50 hover:bg-purple-500/5'
+            : 'hover:bg-surface/50'"
           @click="tool.toolName === 'Agent' && $emit('openAgent', tool)">
-          <div class="flex items-center gap-2 min-w-0">
-            <span v-if="tool.toolName === 'Agent'" class="text-purple-400 text-xs">&#9670;</span>
-            <span class="font-mono text-sm" :class="tool.toolName === 'Agent' ? 'text-purple-400' : 'text-primary'">
-              {{ tool.toolName }}
-            </span>
-            <span v-if="tool.agentMeta?.subagentType"
-              class="px-1.5 py-0.5 rounded text-xs bg-purple-500/15 text-purple-300 shrink-0">
-              {{ tool.agentMeta.subagentType }}
-            </span>
-            <span v-if="tool.agentMeta?.description"
-              class="text-xs text-muted truncate">
-              {{ tool.agentMeta.description }}
-            </span>
-            <span v-else-if="toolSummary(tool)"
-              class="text-xs text-muted truncate">
-              {{ toolSummary(tool) }}
-            </span>
-          </div>
-          <div class="flex items-center gap-2 shrink-0">
-            <span v-if="tool.agentResult" class="text-xs text-success">
-              {{ formatTokens(tool.agentResult.subagentTokens || 0) }} tok
-            </span>
-            <span class="text-xs text-muted">{{ formatTime(tool.timestamp) }}</span>
+          <template v-if="tool.toolName === 'Agent'">
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2 min-w-0">
+                <span class="text-purple-400 text-xs">&#9670;</span>
+                <span class="font-mono text-sm text-purple-400">{{ tool.toolName }}</span>
+                <span v-if="tool.agentMeta?.subagentType"
+                  class="px-1.5 py-0.5 rounded text-xs bg-purple-500/15 text-purple-300 shrink-0">
+                  {{ tool.agentMeta.subagentType }}
+                </span>
+              </div>
+              <div class="flex items-center gap-2 shrink-0">
+                <span v-if="tool.agentResult" class="text-xs text-success">
+                  {{ formatTokens(tool.agentResult.subagentTokens || 0) }} tok
+                </span>
+                <span class="text-xs text-muted">{{ formatTime(tool.timestamp) }}</span>
+              </div>
+            </div>
+            <div v-if="agentSummary(tool)" class="mt-1 pl-4 text-xs text-muted line-clamp-2">
+              {{ agentSummary(tool) }}
+            </div>
+          </template>
+          <div v-else class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="font-mono text-sm text-primary">{{ tool.toolName }}</span>
+              <span v-if="toolSummary(tool)" class="text-xs text-muted truncate">
+                {{ toolSummary(tool) }}
+              </span>
+            </div>
+            <div class="flex items-center gap-2 shrink-0">
+              <span class="text-xs text-muted">{{ formatTime(tool.timestamp) }}</span>
+            </div>
           </div>
         </div>
       </div>
@@ -81,6 +91,15 @@ function toolSummary(tool: ToolCallItem): string {
   if (tool.toolName === 'Grep') return (input.pattern as string || '').slice(0, 40);
   if (tool.toolName === 'Glob') return (input.pattern as string || '').slice(0, 40);
   if (tool.toolName === 'Skill') return input.skill as string || '';
+  return '';
+}
+
+function agentSummary(tool: ToolCallItem): string {
+  const meta = tool.agentMeta;
+  if (!meta) return '';
+  if (meta.description) return meta.description;
+  if (meta.name) return meta.name;
+  if (meta.prompt) return meta.prompt.slice(0, 80);
   return '';
 }
 

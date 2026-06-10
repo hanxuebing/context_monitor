@@ -1,5 +1,5 @@
-import { ref, onMounted, onUnmounted, watch } from 'vue';
-import { onMessageNew, subscribeSession, unsubscribeSession } from './useWebSocket';
+import { ref, onMounted, onBeforeUnmount, watch } from 'vue';
+import type { MessageNewListener } from './useWebSocket';
 
 export interface MessageBlock {
   type: 'text' | 'thinking' | 'tool_use' | 'tool_result';
@@ -19,11 +19,23 @@ export interface TranscriptMessage {
   attachmentType?: string;
   model?: string;
   blocks?: MessageBlock[];
+  rawEvent?: unknown;
 }
 
 const API_BASE = import.meta.env.DEV ? `http://${location.hostname}:3456` : '';
 
-export function useSessionMessages(sessionId: () => string | undefined) {
+/**
+ * Loads + tails messages for a given sessionId.
+ *
+ * Initial backlog comes from REST; live appends come through `onMessageNew`
+ * supplied by the caller (a session-scoped WebSocket hook). The connection
+ * itself is now owned by the caller, so this composable no longer manages
+ * subscriptions — the server filters by scope.
+ */
+export function useSessionMessages(
+  sessionId: () => string | undefined,
+  onMessageNew: (listener: MessageNewListener) => () => void,
+) {
   const messages = ref<TranscriptMessage[]>([]);
   const loading = ref(false);
   const total = ref(0);
@@ -62,17 +74,7 @@ export function useSessionMessages(sessionId: () => string | undefined) {
     return null;
   }
 
-  let subscribedId: string | undefined;
-
-  function applySubscription(newId: string | undefined) {
-    if (newId === subscribedId) return;
-    if (subscribedId) unsubscribeSession(subscribedId);
-    if (newId) subscribeSession(newId);
-    subscribedId = newId;
-  }
-
   onMounted(() => {
-    applySubscription(sessionId());
     fetchMessages();
     unsubscribe = onMessageNew((msg) => {
       if (msg.sessionId === sessionId()) {
@@ -81,17 +83,13 @@ export function useSessionMessages(sessionId: () => string | undefined) {
     });
   });
 
-  // Route changes (e.g. /clear swap) can swing sessionId() to a new value
-  // mid-mount. Re-subscribe and refetch when that happens.
   watch(sessionId, (newId) => {
-    applySubscription(newId);
     if (newId) fetchMessages();
     else messages.value = [];
   });
 
-  onUnmounted(() => {
+  onBeforeUnmount(() => {
     unsubscribe?.();
-    applySubscription(undefined);
   });
 
   return { messages, loading, total, fetchMessages, fetchMessageDetail };

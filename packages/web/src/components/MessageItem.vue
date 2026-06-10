@@ -15,28 +15,26 @@
 
     <!-- Content -->
     <div class="flex-1 min-w-0">
-      <div class="flex items-center gap-2 mb-0.5">
+      <div class="flex items-center gap-2 mb-0.5 flex-wrap">
         <span class="text-xs font-medium" :class="labelClass">{{ roleLabel }}</span>
-        <span v-if="message.subtype" class="text-xs text-muted">{{ message.subtype }}</span>
         <span v-if="message.attachmentType" class="text-xs text-muted">{{ message.attachmentType }}</span>
         <span v-if="message.model" class="text-xs px-1.5 py-0.5 rounded border" :class="modelTagClass">{{ message.model }}</span>
       </div>
 
       <!-- Summary -->
-      <p v-if="!expanded" class="text-sm text-text/80 truncate">{{ message.summary }}</p>
+      <div v-if="!expanded" class="flex items-center gap-2 min-w-0">
+        <BlockTag v-if="parsedSummary.tag" :type="parsedSummary.tag" />
+        <p class="text-sm text-text/80 truncate flex-1 min-w-0">{{ parsedSummary.body }}</p>
+      </div>
 
-      <!-- Expanded content -->
+      <!-- Expanded content: raw event JSON (most original data exchanged with agent) -->
       <div v-else class="text-sm space-y-2 mt-1">
         <div v-if="detailLoading" class="text-muted animate-pulse">加载中...</div>
-        <div v-else-if="detail?.blocks">
-          <div v-for="(block, i) in detail.blocks" :key="i" class="rounded p-2"
-            :class="blockBgClass(block.type)">
-            <div class="flex items-center gap-1 mb-1" v-if="block.type !== 'text'">
-              <span class="text-xs font-medium opacity-60">{{ blockLabel(block) }}</span>
-            </div>
-            <pre class="whitespace-pre-wrap break-words text-xs leading-relaxed max-h-60 overflow-y-auto">{{ block.content }}</pre>
-          </div>
-        </div>
+        <pre
+          v-else-if="rawEventText"
+          class="whitespace-pre-wrap break-words text-xs leading-relaxed max-h-96 overflow-y-auto bg-black/30 border border-gray-700 rounded p-2 font-mono"
+          @click.stop
+        >{{ rawEventText }}</pre>
         <p v-else class="text-text/80">{{ message.summary }}</p>
       </div>
     </div>
@@ -54,15 +52,30 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue';
 import type { TranscriptMessage, MessageBlock } from '@/composables/useSessionMessages';
+import BlockTag from './BlockTag.vue';
 
 const props = defineProps<{
   message: TranscriptMessage;
   fetchDetail: (id: string) => Promise<TranscriptMessage | null>;
 }>();
 
+const emit = defineEmits<{
+  openAgent: [block: MessageBlock];
+}>();
+
 const expanded = ref(false);
 const detail = ref<TranscriptMessage | null>(null);
 const detailLoading = ref(false);
+
+const rawEventText = computed(() => {
+  const raw = detail.value?.rawEvent;
+  if (raw === undefined || raw === null) return '';
+  try {
+    return JSON.stringify(raw, null, 2);
+  } catch {
+    return String(raw);
+  }
+});
 
 async function toggleExpand() {
   expanded.value = !expanded.value;
@@ -71,6 +84,10 @@ async function toggleExpand() {
     detail.value = await props.fetchDetail(props.message.id);
     detailLoading.value = false;
   }
+}
+
+function onOpenAgent(block: MessageBlock) {
+  emit('openAgent', block);
 }
 
 const roleIcon = computed(() => {
@@ -124,21 +141,33 @@ const roleClasses = computed(() => {
   return '';
 });
 
-function blockBgClass(type: string) {
-  switch (type) {
-    case 'thinking': return 'bg-yellow-500/5 border border-yellow-500/20';
-    case 'tool_use': return 'bg-primary/5 border border-primary/20';
-    case 'tool_result': return 'bg-blue-500/5 border border-blue-500/20';
-    default: return 'bg-surface';
-  }
-}
+// Parse [xxx] prefix in summary → tag + clean body
+const parsedSummary = computed(() => {
+  const summary = props.message.summary || '';
+  const m = props.message;
 
-function blockLabel(block: MessageBlock) {
-  if (block.type === 'thinking') return 'thinking';
-  if (block.type === 'tool_use') return `tool: ${block.toolName}`;
-  if (block.type === 'tool_result') return 'result';
-  return '';
-}
+  if (m.role === 'system' && m.subtype) {
+    const tag = m.subtype === 'api_error' ? 'api_error' : m.subtype;
+    let body = summary;
+    if (summary.startsWith('[error]')) body = summary.replace(/^\[error\]\s*/, '');
+    else if (summary.startsWith(`[${m.subtype}]`)) body = summary.replace(`[${m.subtype}]`, '').trim();
+    return { tag, body };
+  }
+
+  if (m.role === 'attachment' && m.attachmentType) {
+    const body = summary.startsWith(`[${m.attachmentType}]`)
+      ? summary.replace(`[${m.attachmentType}]`, '').trim()
+      : summary;
+    return { tag: m.attachmentType, body };
+  }
+
+  const bracketMatch = summary.match(/^\[([^\]]+)\]\s*(.*)$/s);
+  if (bracketMatch) {
+    return { tag: bracketMatch[1], body: bracketMatch[2] };
+  }
+
+  return { tag: null as string | null, body: summary };
+});
 
 function formatTime(ts: string): string {
   if (!ts) return '';

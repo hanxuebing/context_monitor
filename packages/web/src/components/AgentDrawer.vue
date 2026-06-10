@@ -73,11 +73,11 @@
                   {{ promptExpanded ? '收起' : '展开' }}
                 </button>
               </div>
-              <div class="text-sm font-mono whitespace-pre-wrap break-words text-text/90"
-                :class="promptExpanded ? '' : 'max-h-40 overflow-hidden relative'">
-                {{ tool.agentMeta?.prompt || '(无)' }}
+              <div class="relative" :class="promptExpanded ? '' : 'max-h-40 overflow-hidden'">
+                <div v-if="promptHtml" class="markdown-body text-sm" v-html="promptHtml"></div>
+                <pre v-else class="text-sm font-mono whitespace-pre-wrap break-words text-text/90 m-0">{{ tool.agentMeta?.prompt || '(无)' }}</pre>
                 <div v-if="!promptExpanded && (tool.agentMeta?.prompt?.length || 0) > 200"
-                  class="absolute bottom-0 left-0 right-0 h-10 bg-gradient-to-t from-card to-transparent"></div>
+                  class="absolute bottom-0 left-0 right-0 h-10 bg-gradient-to-t from-card to-transparent pointer-events-none"></div>
               </div>
             </div>
 
@@ -94,11 +94,11 @@
                   </button>
                 </div>
               </div>
-              <div class="text-sm font-mono whitespace-pre-wrap break-words text-text/90"
-                :class="resultExpanded ? '' : 'max-h-60 overflow-hidden relative'">
-                {{ tool.agentResult.result }}
+              <div class="relative" :class="resultExpanded ? '' : 'max-h-60 overflow-hidden'">
+                <div v-if="resultHtml" class="markdown-body text-sm" v-html="resultHtml"></div>
+                <pre v-else class="text-sm font-mono whitespace-pre-wrap break-words text-text/90 m-0">{{ tool.agentResult.result }}</pre>
                 <div v-if="!resultExpanded && (tool.agentResult.result?.length || 0) > 300"
-                  class="absolute bottom-0 left-0 right-0 h-10 bg-gradient-to-t from-card to-transparent"></div>
+                  class="absolute bottom-0 left-0 right-0 h-10 bg-gradient-to-t from-card to-transparent pointer-events-none"></div>
               </div>
             </div>
 
@@ -122,6 +122,7 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue';
 import type { ToolCallItem } from '@/composables/useWebSocket';
+import { renderMarkdown, looksLikeMarkdown } from '@/composables/useMarkdown';
 
 const props = defineProps<{
   visible: boolean;
@@ -132,7 +133,7 @@ defineEmits<{
   close: [];
 }>();
 
-const promptExpanded = ref(false);
+const promptExpanded = ref(true);
 const resultExpanded = ref(false);
 const copied = ref(false);
 
@@ -145,6 +146,18 @@ async function copyResult() {
     setTimeout(() => { copied.value = false; }, 1500);
   } catch {}
 }
+
+const promptHtml = computed(() => {
+  const text = props.tool.agentMeta?.prompt;
+  if (!text) return '';
+  return looksLikeMarkdown(text) ? renderMarkdown(text) : '';
+});
+
+const resultHtml = computed(() => {
+  const text = props.tool.agentResult?.result;
+  if (!text) return '';
+  return looksLikeMarkdown(text) ? renderMarkdown(text) : '';
+});
 
 const mcpHints = computed(() => {
   const prompt = props.tool.agentMeta?.prompt || '';

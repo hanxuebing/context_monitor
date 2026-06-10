@@ -125,7 +125,9 @@ export class TranscriptWatcher extends EventEmitter {
         try {
           const event = JSON.parse(line);
           if (event.uuid === messageId) {
-            return this.eventToMessage(sessionId, event, true);
+            const detail = this.eventToMessage(sessionId, event, true);
+            if (detail) detail.rawEvent = event;
+            return detail;
           }
         } catch {}
       }
