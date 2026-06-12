@@ -4,8 +4,9 @@
     <div class="shrink-0 flex items-center gap-4 px-6 py-3 border-b border-gray-700 bg-card">
       <router-link to="/" class="text-muted hover:text-text text-sm">&larr; 返回</router-link>
       <h2 class="font-bold text-lg">{{ projectName }}</h2>
-      <span class="px-2 py-0.5 rounded text-xs font-medium"
-        :class="session.session.status === 'busy' ? 'bg-warning/20 text-warning' : 'bg-success/20 text-success'">
+      <span class="px-2 py-0.5 rounded text-xs font-medium inline-flex items-center gap-1"
+        :class="statusLabelClass(session.session.status)">
+        <span v-if="session.session.status === 'waiting'" class="status-waiting-dot"></span>
         {{ session.session.status }}
       </span>
       <span class="text-sm text-muted">{{ session.model }}</span>
@@ -220,4 +221,33 @@ function formatTokens(n: number): string {
   if (n >= 1_000) return (n / 1_000).toFixed(1) + 'K';
   return String(n);
 }
+
+function statusLabelClass(status: string): string {
+  if (status === 'busy') return 'bg-warning/20 text-warning';
+  if (status === 'waiting') return 'bg-pink-500/20 text-pink-300 status-waiting';
+  return 'bg-success/20 text-success';
+}
 </script>
+
+<style scoped>
+/* waiting 状态:呼吸式脉冲,提醒用户该会话正在等待输入 */
+@keyframes waiting-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(236, 72, 153, 0.45); }
+  50% { box-shadow: 0 0 7px 2px rgba(236, 72, 153, 0.65); }
+}
+.status-waiting {
+  animation: waiting-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes waiting-dot-blink {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.7); }
+}
+.status-waiting-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background-color: currentColor;
+  animation: waiting-dot-blink 1s ease-in-out infinite;
+}
+</style>

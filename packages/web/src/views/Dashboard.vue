@@ -47,13 +47,14 @@
     <TransitionGroup v-else name="kanban" tag="div" class="kanban-board">
       <div v-for="s in sortedSessions" :key="s.session.sessionId"
         class="kanban-card bg-card rounded-xl p-5 border border-gray-700 hover:border-primary transition-colors cursor-pointer"
-        :class="{ 'border-warning/50': s.session.status === 'busy' }"
+        :class="{ 'border-warning/50': s.session.status === 'busy', 'border-pink-500/60 status-waiting-card': s.session.status === 'waiting' }"
         @click="$router.push(`/session/${s.session.sessionId}`)">
 
         <div class="flex items-start justify-between mb-3">
           <h3 class="font-semibold text-base leading-tight pr-2 flex-1 min-w-0 truncate" :title="s.session.name || s.session.derivedName || projectName(s.session.cwd)">{{ s.session.name || s.session.derivedName || projectName(s.session.cwd) }}</h3>
-          <span class="px-2 py-0.5 rounded text-xs font-medium shrink-0"
-            :class="s.session.status === 'busy' ? 'bg-warning/20 text-warning' : 'bg-success/20 text-success'">
+          <span class="px-2 py-0.5 rounded text-xs font-medium shrink-0 inline-flex items-center gap-1"
+            :class="statusLabelClass(s.session.status)">
+            <span v-if="s.session.status === 'waiting'" class="status-waiting-dot"></span>
             {{ s.session.status }}
           </span>
         </div>
@@ -209,6 +210,12 @@ function formatTokens(n: number): string {
   return String(n);
 }
 
+function statusLabelClass(status: string): string {
+  if (status === 'busy') return 'bg-warning/20 text-warning';
+  if (status === 'waiting') return 'bg-pink-500/20 text-pink-300 status-waiting';
+  return 'bg-success/20 text-success';
+}
+
 function contextColor(ratio: number): string {
   if (ratio > 0.8) return 'bg-danger';
   if (ratio > 0.6) return 'bg-warning';
@@ -260,5 +267,34 @@ function platformStyle(entrypoint: string): string {
 
 .kanban-leave-active {
   position: absolute;
+}
+
+/* waiting 状态:呼吸式脉冲,提醒用户该会话正在等待输入 */
+@keyframes waiting-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(236, 72, 153, 0.45); }
+  50% { box-shadow: 0 0 7px 2px rgba(236, 72, 153, 0.65); }
+}
+.status-waiting {
+  animation: waiting-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes waiting-card-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(236, 72, 153, 0); }
+  50% { box-shadow: 0 0 14px 1px rgba(236, 72, 153, 0.35); }
+}
+.status-waiting-card {
+  animation: waiting-card-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes waiting-dot-blink {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.7); }
+}
+.status-waiting-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background-color: currentColor;
+  animation: waiting-dot-blink 1s ease-in-out infinite;
 }
 </style>
